@@ -205,18 +205,40 @@ export function listEnvironments(tcb) {
   return Array.isArray(envs) ? envs.filter((e) => e?.EnvId) : []
 }
 
-/** Whether the gateway function already exists in an environment. */
-export function findGateway(tcb, envId) {
+/**
+ * Read back what the deployed gateway already has.
+ *
+ * Returns a discriminated result, because "there is no gateway yet" and "I could
+ * not read the gateway" must not be treated the same: deploying rewrites the
+ * whole `Environment.Variables` set, so mistaking a failed read for an empty one
+ * silently revokes every key the function serves. A real outage, observed.
+ *
+ * @returns {{state:'found'|'missing'|'unreadable', keys:string[], data?:any, error?:string}}
+ */
+export function readGateway(tcb, envId) {
   const { out, status } = tcbSync(tcb, ['fn', 'detail', FUNCTION_NAME, '-e', envId, '--json'], {
     timeout: 180_000,
   })
-  if (status !== 0) return null
+  if (status !== 0) {
+    // The only benign failure is "no such function"; the CLI says so explicitly.
+    if (/not found|不存在|NotExist|RESOURCE_NOT_FOUND|ResourceNotFound/i.test(out)) {
+      return { state: 'missing', keys: [] }
+    }
+    return { state: 'unreadable', keys: [], error: out.trim().split('\n').slice(-3).join(' ') }
+  }
   const data = parseJson(out)?.data
-  if (!data) return null
+  if (!data) return { state: 'unreadable', keys: [], error: 'fn detail returned no JSON' }
   const vars = data.Environment?.Variables ?? []
   const keyEntry = vars.find((v) => v.Key === 'GATEWAY_KEYS' || v.Key === 'GATEWAY_KEY')
   const keys = keyEntry?.Value ? keyEntry.Value.split(',').map((s) => s.trim()).filter(Boolean) : []
-  return { data, keys }
+  return { state: 'found', keys, data }
+}
+
+/** Whether the gateway function already exists in an environment. */
+export function findGateway(tcb, envId) {
+  const r = readGateway(tcb, envId)
+  if (r.state !== 'found') return null
+  return { data: r.data, keys: r.keys }
 }
 
 /** The gateway's public URL, derived from the environment's own domain. */

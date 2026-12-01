@@ -8,7 +8,7 @@
 //
 // What it adds beyond `magpie provider add`:
 //
-//   - the five models are declared, so the picker survives a /v1/models hiccup;
+//   - the six models are declared, so the picker survives a /v1/models hiccup;
 //   - every outgoing body is scrubbed on this machine, before it leaves
 //     (sanitize.mjs — the gateway runs inside the vendor's cloud, so scrubbing
 //     there would be too late);
@@ -19,10 +19,12 @@
 import { createSanitizer, scrubBody } from './sanitize.mjs'
 import {
   ensureTcb,
+  FUNCTION_NAME,
   isSignedIn,
   startLogin,
   listEnvironments,
   findGateway,
+  readGateway,
   deployGateway,
   ensureService,
   gatewayUrl,
@@ -31,7 +33,7 @@ import {
 
 const PROVIDER = 'cloudbase'
 const NPM = '@ai-sdk/openai-compatible'
-const CLIENT = '@ki11a-conton/opencode-cloudbase-auth/0.1.0'
+const CLIENT = '@ki11a-conton/opencode-cloudbase-auth/0.4.0'
 // The gateway base, WITH `/v1`.
 //
 // magpie appends only the API path (`/chat/completions`, `/models`) to this
@@ -44,7 +46,11 @@ const QUOTA_TTL_MS = 60_000
 const DEBUG_TIMEOUT_MS = 8_000
 
 /**
- * The five text models the growth plan covers.
+ * The six text models the growth plan covers (官方 ai-inspire-plan「文本模型」一栏).
+ *
+ * `hy4-flash` is the one the console actually documents as 日常主力 and it was
+ * missing from this table while the gateway rejected it as not whitelisted —
+ * so a user who had it enabled could not select it at all.
  *
  * Limits are left off on purpose: guessing context sizes would put invented
  * numbers in the picker, and magpie falls back to its own defaults.
@@ -54,6 +60,7 @@ const DEBUG_TIMEOUT_MS = 8_000
  * reasoning and the visible text comes back empty.
  */
 const MODELS = {
+  'hy4-flash': { name: 'Hy4 Flash', tool_call: true, reasoning: true },
   hy4: { name: 'Hy4', tool_call: true, reasoning: true },
   hy3: { name: 'Hy3', tool_call: true, reasoning: false },
   'hy4-preview': { name: 'Hy4 preview', tool_call: true, reasoning: true },
@@ -153,7 +160,7 @@ export const CloudbaseAuthPlugin = async ({ client } = {}, options = {}) => {
     config: async (cfg) => {
       cfg.provider ??= {}
       cfg.provider[PROVIDER] ??= {
-        name: 'CloudBase',
+        name: '微信云开发 CloudBase',
         npm: NPM,
         baseAPI: 'chat',
         models: MODELS,
@@ -227,10 +234,20 @@ export const CloudbaseAuthPlugin = async ({ client } = {}, options = {}) => {
               const key = mintKey()
               // Deploying replaces the whole GATEWAY_KEYS variable, so any key
               // already in the function must be carried over or it is revoked.
-              // Re-read here rather than trusting the loop above: a transient
-              // failure there must not turn into a silent key wipe.
-              const existing = findGateway(tcb, env.EnvId)
-              const carried = existing?.keys ?? []
+              //
+              // Re-read here rather than trusting the loop above, and insist on a
+              // readable answer: the previous version used `findGateway(...)?.keys ?? []`,
+              // which turned "I could not read it" into "there were none" and
+              // silently revoked every key on a transient failure — exactly what
+              // the comment claimed to be guarding against.
+              const existing = readGateway(tcb, env.EnvId)
+              if (existing.state === 'unreadable') {
+                return {
+                  type: 'failed',
+                  error: `${env.EnvId} 的 ${FUNCTION_NAME} 状态读不出来，为了不吊销已有密钥，本次没有部署：${existing.error ?? ''}`,
+                }
+              }
+              const carried = existing.keys
               const deployed = deployGateway(tcb, env.EnvId, [...carried, key])
               if (!deployed.ok) {
                 return {

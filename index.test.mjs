@@ -28,12 +28,13 @@ async function withFetch(impl, fn) {
 test('declares the provider without overwriting a configured one', async () => {
   const cfg = {}
   await hooks.config(cfg)
-  expect(cfg.provider[_internal.PROVIDER].name).toBe('CloudBase')
+  expect(cfg.provider[_internal.PROVIDER].name).toBe('微信云开发 CloudBase')
   expect(Object.keys(cfg.provider[_internal.PROVIDER].models).sort()).toEqual([
     'deepseek-v4.1-flash',
     'deepseek-v4.1-flash-1017',
     'hy3',
     'hy4',
+    'hy4-flash',
     'hy4-preview',
   ])
 

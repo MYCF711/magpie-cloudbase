@@ -29,6 +29,12 @@ import path from 'node:path'
 import readline from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 
+// The one implementation of "what does the deployed gateway already have":
+// it lives in bootstrap.mjs because the plugin's one-click path needs the same
+// answer. A copy here would be the one that gets fixed and the other that does
+// not — which is exactly how the single-key deploy bug survived in this file.
+import { readGateway } from '../bootstrap.mjs'
+
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..')
 const FUNCTION = 'ai-gateway'
@@ -41,6 +47,8 @@ const flag = (name) => {
 const has = (name) => argv.includes(`--${name}`)
 const DRY = has('dry-run')
 const QUIET = has('quiet')
+// Wiping the keys of a live gateway is a deliberate act, never a side effect.
+const RESET_KEYS = has('reset-keys')
 
 const say = (msg = '') => {
   if (!QUIET) console.log(msg)
@@ -218,9 +226,30 @@ async function main() {
   step(4, `Deploy the ${FUNCTION} cloud function`)
   const config = JSON.parse(fs.readFileSync(path.join(HERE, 'cloudbaserc.example.json'), 'utf8'))
   config.envId = envId
+
+  // A deploy REPLACES the whole Environment.Variables set, so writing one key
+  // here silently revokes every other key the function already serves — a real
+  // outage (a second machine's key starts answering 401 the moment this runs).
+  // Carry them over: this script is documented as re-runnable to rotate a key.
+  let carried = []
+  if (!DRY) {
+    const existing = readGateway(TCB, envId)
+    if (existing.state === 'unreadable' && !RESET_KEYS) {
+      die(
+        'could not read the existing gateway keys',
+        'deploying now would revoke every key the function already serves.\n' +
+          '  pass --reset-keys if wiping them is what you want.',
+      )
+    }
+    if (existing.state === 'unreadable') warn('key list unreadable; --reset-keys given, wiping them')
+    carried = existing.keys
+  }
+  const allKeys = [...new Set(RESET_KEYS ? [key] : [...carried, key])]
+  if (carried.length > 0) ok(`${carried.length} existing key(s) carried over`)
+
   config.functions = config.functions.map((fn) =>
     fn.name === FUNCTION
-      ? { ...fn, envVariables: { GATEWAY_KEYS: key, DAILY_LIMIT: '0' } }
+      ? { ...fn, envVariables: { GATEWAY_KEYS: allKeys.join(','), DAILY_LIMIT: '0' } }
       : fn
   )
   const configPath = path.join(HERE, 'cloudbaserc.json')
@@ -340,7 +369,7 @@ async function main() {
   say(`environment : ${envId}`)
   say(`gateway     : ${baseUrl}`)
   say(`key         : fingerprint ${fingerprint(key)}`)
-  say(`models      : cloudbase/hy4, /hy3, /hy4-preview, /deepseek-v4.1-flash, /deepseek-v4.1-flash-1017`)
+  say(`models      : cloudbase/hy4-flash, /hy4, /hy3, /hy4-preview, /deepseek-v4.1-flash, /deepseek-v4.1-flash-1017`)
   say('\nDone. Pick one of those in magpie.')
   if (!DRY) {
     say('\nIf you ever need to rotate the key, re-run this script.')

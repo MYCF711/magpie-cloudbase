@@ -9,7 +9,11 @@ const cloudbase = require('@cloudbase/node-sdk')
 
 // ---- 常量 ----------------------------------------------------------------
 const SDK_TIMEOUT_MS = 110000 // 函数超时 120s，SDK 给 110s，留 10s 收尾
+// 成长计划二期覆盖的六个模型（官方 ai-inspire-plan「文本模型」一栏）。
+// hy4-flash 是「日常主力」那个，之前漏了；hy4-preview 与 hy3 已公告下线
+// （2026-12-07 / 2026-12-30），保留是为了不打断已在用的人。
 const ALLOWED_MODELS = [
+  'hy4-flash',
   'hy4',
   'hy3',
   'hy4-preview',
@@ -52,6 +56,75 @@ function getApp() {
     })
   }
   return appCache
+}
+
+// ---- 直连上游 -------------------------------------------------------------
+// 为什么不用 `ai.modelRequest()`：它会把上游的响应体吃掉，只抛一句
+// `Request failed with status code 403`。而 403 在这个平台上至少有三种意思
+// （模型未开启套餐抵扣 / 来源不被允许 / 其它），**区别全在响应体的 code 字段里**。
+// 丢掉响应体的后果是网关只能把三种情况报成同一种，用户被引向错误的排查方向。
+//
+// 直连并不绕过任何东西：SDK 内部做的也就是「取云函数身份凭证 → Bearer 发给
+// 同一个 URL → 带 X-TCB-Source」。这里只是把同一件事摊开写，好把响应体留下来。
+let credCache = null
+async function accessToken() {
+  const now = Date.now()
+  if (credCache && credCache.expiresAt > now) return credCache.token
+  const cred = await getApp().auth().getClientCredential()
+  const token = cred && cred.access_token
+  if (!token) throw new Error('无法取得云函数身份凭证')
+  // 实际有效期通常两小时；取 5 分钟是保守值，宁可多取一次也不拿过期的去撞上游。
+  credCache = { token, expiresAt: now + 5 * 60_000 }
+  return token
+}
+
+/** 与 SDK 完全相同的来源头：`${TCB_SOURCE},${运行环境}`。 */
+function sourceHeader() {
+  return `${process.env.TCB_SOURCE || ''},scf`
+}
+
+const SDK_VERSION = (() => {
+  try {
+    return require('@cloudbase/node-sdk/package.json').version
+  } catch (e) {
+    return 'unknown'
+  }
+})()
+
+/**
+ * POST 到上游并**保留响应体**。
+ *
+ * 请求头逐个照抄 SDK（`tcb-node-sdk` 的 `buildHeaders`）：只要有一处不同，
+ * 这次调用在平台眼里就可能不是同一个来源 —— 而来源正是决定走免费额度还是
+ * 走付费套餐的东西。所以这里的目标是「与 SDK 发出的请求逐字节一致」，
+ * 唯一的行为差异是**把响应体留下来**。
+ *
+ * @returns {Promise<{status:number, json:any, text:string}>}
+ */
+async function postUpstream(url, payload) {
+  const token = await accessToken()
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      authorization: `Bearer ${token}`,
+      'user-agent': `tcb-node-sdk/${SDK_VERSION}`,
+      'x-sdk-version': `tcb-node-sdk/${SDK_VERSION}`,
+      'x-tcb-source': sourceHeader(),
+      'x-client-timestamp': String(Math.floor(Date.now() / 1000)),
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(SDK_TIMEOUT_MS),
+  })
+  const text = await res.text()
+  let json = null
+  try {
+    json = text ? JSON.parse(text) : null
+  } catch (e) {
+    /* 非 JSON 的错误页（网关 HTML 之类）留在 text 里 */
+  }
+  return { status: res.status, json, text }
 }
 
 // ---- 提示词清洗（默认开，SANITIZE=off 可关）--------------------------------
@@ -357,17 +430,29 @@ async function hitBreaker(id) {
  * 用途：控制台的「AI 模型用量」页要微信公众平台账号登录才看得到，本机拿不到。
  * 这里自己记一份，至少能回答「到底烧了多少」——以及跟控制台对账。
  * 失败不影响业务（吞掉）。
+ *
+ * ⚠ 必须用 upsert 语义：`doc().update()` 对不存在的文档返回 `{ updated: 0 }` 而**不会创建**。
+ * 而 `hitBreaker()` 在 `DAILY_LIMIT <= 0`（限流关闭）时是**直接返回、根本不建文档**的，
+ * 于是默认配置下这条 update 永远打空 —— token 账本一直是 0，而 /v1/debug 会把它读成
+ * 「今天没用过」，据此算出的额度窗口全是假的。用 `.set()` 才会建。
  */
 async function recordTokens(id, tokens) {
   const n = Number(tokens || 0)
   if (!Number.isFinite(n) || n <= 0) return
+  const docId = `${dayKey()}_${id}`
+  const coll = getApp().database().collection(BREAKER_COLLECTION)
   try {
-    const db = getApp().database()
-    const _ = db.command
-    await db
-      .collection(BREAKER_COLLECTION)
-      .doc(`${dayKey()}_${id}`)
-      .update({ tokens: _.inc(n), tokens_updated_at: Date.now() })
+    const _ = getApp().database().command
+    const upd = await coll.doc(docId).update({ tokens: _.inc(n), tokens_updated_at: Date.now() })
+    if (Number((upd && upd.updated) || 0) > 0) return
+    // 文档还不存在（限流关闭时的常态）：整条写进去，count 记 0 而不是 1 ——
+    // 这一次调用确实发生了，但调用次数由 hitBreaker 负责，这里只补账本。
+    try {
+      await coll.doc(docId).set({ day: dayKey(), key_id: id, count: 0, tokens: n, tokens_updated_at: Date.now(), created_at: Date.now() })
+    } catch (e) {
+      // 并发下另一个请求刚建了文档，再补一次自增
+      await coll.doc(docId).update({ tokens: _.inc(n), tokens_updated_at: Date.now() })
+    }
   } catch (e) {
     /* 记账失败不该影响调用 */
   }
@@ -379,23 +464,38 @@ async function recordTokens(id, tokens) {
 //   * 5xx = 真故障
 // 如果把 429 裹成 500，客户端会认为服务坏了：magpie 就会写 rests.json 把
 // provider 冷却掉（实测撞过），而正确行为是稍后重试。
-function classify(message, statusCode) {
+//
+// ⚠ 403 有两种完全不同的意思，混在一起会把「来源不足」说成「渠道被封」：
+//   * AI_MODEL_NOT_SUPPORTED（模型未开启套餐抵扣）—— 这个模型在当前环境没开关/没额度，
+//     **换模型就能用**，对应 404 让 magpie 只搁置这一个模型；
+//   * AI_CHANNEL_NOT_ALLOWED —— 调用来源不在允许列表里，整个渠道都不可用，对应 502。
+// 于是一次全挂不能统一报成「渠道被封」，那会把用户引向错误的排查方向。
+function classify(message, statusCode, upstreamCode) {
   const msg = String(message || '')
   const status = Number(statusCode)
-  if (/EXCEED_CONCURRENT/i.test(msg)) {
+  const code = String(upstreamCode || '')
+  if (/EXCEED_CONCURRENT/i.test(msg) || /EXCEED_CONCURRENT/i.test(code)) {
     return { statusCode: 503, code: 'EXCEED_CONCURRENT_REQUEST_LIMIT', retryAfter: 2 }
   }
-  if (/EXCEED_TOKEN_QUOTA_LIMIT/i.test(msg)) {
+  if (/EXCEED_TOKEN_QUOTA_LIMIT/i.test(msg) || /EXCEED_TOKEN_QUOTA_LIMIT/i.test(code)) {
     return { statusCode: 429, code: 'EXCEED_TOKEN_QUOTA_LIMIT', retryAfter: 60 }
   }
   if (status === 429 || /status code 429|\b429\b/.test(msg)) {
     return { statusCode: 429, code: 'UPSTREAM_RATE_LIMITED', retryAfter: 2 }
   }
-  if (/AI_CHANNEL_NOT_ALLOWED/i.test(msg)) {
+  if (/AI_MODEL_NOT_SUPPORTED/i.test(msg) || /AI_MODEL_NOT_SUPPORTED/i.test(code)) {
+    return { statusCode: 404, code: 'AI_MODEL_NOT_SUPPORTED' }
+  }
+  if (/AI_CHANNEL_NOT_ALLOWED/i.test(msg) || /AI_CHANNEL_NOT_ALLOWED/i.test(code)) {
     return { statusCode: 502, code: 'AI_CHANNEL_NOT_ALLOWED' }
   }
   if (/timeout|ETIMEDOUT|ECONNRESET/i.test(msg)) {
     return { statusCode: 504, code: 'UPSTREAM_TIMEOUT' }
+  }
+  // 403 兜底：没有可识别的上游 code 时，至少把「模型级」和「渠道级」分开。
+  // 模型未开启是 403 的常见形态，按 404 上报；其余按渠道错误。
+  if (status === 403) {
+    return { statusCode: 404, code: 'UPSTREAM_FORBIDDEN' }
   }
   if (Number.isFinite(status) && status >= 500) {
     return { statusCode: status, code: 'UPSTREAM_ERROR' }
@@ -490,6 +590,16 @@ function toSse(payload) {
     })
   )
   const msg = payload.choices[0].message || {}
+  // reasoning_content 必须自己搬过去：拼帧时不写就等于丢弃，于是深度思考模型
+  // 在流式调用下只剩一段空 content（非流式那条路是整条 message 透传，所以看不出问题，
+  // 两头行为不一致 —— 一旦 max_tokens 偏小，用户看到的就是"流式返回空白"）。
+  if (msg.reasoning_content) {
+    frames.push(
+      Object.assign({}, base, {
+        choices: [{ index: 0, delta: { reasoning_content: msg.reasoning_content }, finish_reason: null }],
+      })
+    )
+  }
   if (msg.content) {
     frames.push(
       Object.assign({}, base, {
@@ -551,20 +661,38 @@ async function handleChat(body, started, auth) {
     scrubHits += sanitizeTools(upstreamBody.tools, looseS)
   }
 
-  let upstream
+  // 直连上游而不是 `ai.modelRequest()`：后者在非 2xx 时只抛一句
+  // 「Request failed with status code 403」，把上游响应体里的 code 丢掉了，
+  // 而 403 的两种意思（模型未开启套餐抵扣 / 来源不被允许）只在那个 code 里。
+  // 结果就是网关只能报「渠道错误」，把「换个模型就行」说成「这个渠道死了」。
+  const url = textUrl(ai)
+  let res
   try {
-    upstream = await ai.modelRequest({
-      url: textUrl(ai),
-      data: upstreamBody,
-      stream: false,
-    })
+    res = await postUpstream(url, upstreamBody)
   } catch (e) {
     const msg = (e && (e.message || e.errMsg)) || String(e)
-    const c = classify(msg, e && Number(e.code))
+    const c = classify(msg, 0)
     const extra = {
       gateway: gatewayMeta(started, { model, breaker: breaker.degraded ? 'degraded' : 'ok' }),
-      upstream_code: (e && e.code) || undefined,
-      request_id: (e && e.requestId) || undefined,
+    }
+    return c.retryAfter
+      ? errRetry(c.statusCode, msg, c.code, c.retryAfter, extra)
+      : err(c.statusCode, msg, c.code, extra)
+  }
+
+  const upstream = res.json
+  if (res.status < 200 || res.status >= 300) {
+    const body_ = res.json || {}
+    const code = body_.code || body_.error?.code || ''
+    // 有 code 就用 code 说事（那是唯一能分辨 403 两种意思的东西），
+    // 没有 code 才退回状态码。
+    const msg = body_.message || body_.error?.message || res.text.slice(0, 300) || `上游返回 HTTP ${res.status}`
+    const c = classify(msg, res.status, code)
+    const extra = {
+      gateway: gatewayMeta(started, { model, breaker: breaker.degraded ? 'degraded' : 'ok' }),
+      upstream_code: code || undefined,
+      upstream_status: res.status,
+      request_id: body_.requestId || undefined,
     }
     return c.retryAfter
       ? errRetry(c.statusCode, msg, c.code, c.retryAfter, extra)
@@ -573,7 +701,7 @@ async function handleChat(body, started, auth) {
 
   if (upstream && upstream.error) {
     const msg = upstream.error.message || '上游返回 error'
-    const c = classify(msg, 502)
+    const c = classify(msg, res.status, upstream.error.code)
     return err(c.statusCode, msg, upstream.error.code || c.code, {
       gateway: gatewayMeta(started, { model }),
       debug: { raw: upstream },

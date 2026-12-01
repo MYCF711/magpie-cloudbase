@@ -5,6 +5,7 @@ import path from 'node:path'
 import {
   compact,
   findGateway,
+  readGateway,
   isSignedIn,
   mintKey,
   packageRoot,
@@ -114,4 +115,47 @@ test('deployGateway joins every key, so a deploy does not revoke the others', ()
   }
   const config = JSON.parse(written[0])
   expect(config.functions[0].envVariables.GATEWAY_KEYS).toBe('k1,k2')
+})
+
+test('readGateway tells "no function yet" apart from "could not read it"', () => {
+  // Deploying rewrites Environment.Variables wholesale, so these two must not be
+  // conflated: mistaking a failed read for an empty one silently revokes every
+  // key the function serves (observed as a live outage).
+  //
+  // The stub is a real node script, not `cmd /c echo`: echo succeeds and its
+  // quoting cannot survive a JSON payload, so it cannot express either case.
+  const stub = (text, code) => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tcb-')), 'stub.cjs')
+    fs.writeFileSync(file, `process.stdout.write(${JSON.stringify(text)}); process.exit(${code})`, 'utf8')
+    return { cmd: process.execPath, pre: [file] }
+  }
+
+  // The CLI's own "no such function" wording, with a failing exit → absent.
+  expect(readGateway(stub('NotExist: function ai-gateway not found', 1), 'e').state).toBe('missing')
+  expect(readGateway(stub('函数不存在', 1), 'e').state).toBe('missing')
+
+  // Failing exit, unrelated wording → must NOT read as "no keys here".
+  const other = readGateway(stub('network unreachable', 1), 'e')
+  expect(other.state).toBe('unreadable')
+  expect(other.keys).toEqual([])
+
+  // Exit 0 with no JSON at all → also unreadable, never "empty".
+  expect(readGateway(stub('some human chatter', 0), 'e').state).toBe('unreadable')
+
+  // A readable answer, with keys.
+  const payload = JSON.stringify({ data: { Environment: { Variables: [{ Key: 'GATEWAY_KEYS', Value: 'a,b' }] } } })
+  const r = readGateway(stub(payload, 0), 'e')
+  expect(r.state).toBe('found')
+  expect(r.keys).toEqual(['a', 'b'])
+})
+
+test('findGateway still answers null for both absent and unreadable', () => {
+  // The older, looser callers keep working; only the deploy path needs the split.
+  const stub = (text, code) => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tcb-')), 'stub.cjs')
+    fs.writeFileSync(file, `process.stdout.write(${JSON.stringify(text)}); process.exit(${code})`, 'utf8')
+    return { cmd: process.execPath, pre: [file] }
+  }
+  expect(findGateway(stub('NotExist: not found', 1), 'e')).toBe(null)
+  expect(findGateway(stub('boom', 1), 'e')).toBe(null)
 })

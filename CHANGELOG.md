@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.4.1 — 2026-12-02
+
+修实测暴露的问题：403 的两种意思被混成一种、漏了一个模型、记账静默失效、
+`setup.mjs` 重新部署会吊销其它机器的钥匙、`.gitignore` 根本没在忽略密钥文件。
+
+逐条都是对着真实环境验过的，不是读代码猜的。
+
+- **修（严重）**：`setup/setup.mjs` 重新部署会**吊销函数里所有其它钥匙**。
+  0.4.0 只修了插件里那条路径（`bootstrap.mjs` 的 `deployGateway` 接受完整列表），
+  命令行这条仍是 `GATEWAY_KEYS: key` 单把写入 —— 而 CHANGELOG 明写「要轮换钥匙就重跑
+  这个脚本」，正好踩中。现在部署前先 `fn detail` 读回已有钥匙并合并；**读失败是硬停**，
+  不会把「读不到」当成「没有」，另给 `--reset-keys` 作为显式清空开关。
+- **修（严重）**：403 被统一报成 `AI_CHANNEL_NOT_ALLOWED`（502，「渠道被封」），
+  而实际最常见的是 `AI_MODEL_NOT_SUPPORTED`（「模型未开启套餐抵扣」）——
+  换模型就能用，跟渠道无关。实测 hy4 / deepseek-v4.1-flash / hy4-flash 都返回后者、
+  hy3 正常。现在两者分开：模型级 → 404（只搁置这一个模型），渠道级 → 502。
+- **修**：`GATEWAY_KEYS` 之外的 `setup/.gitignore` 写错了路径基准 —— 该文件里的
+  `setup/cloudbaserc.json` 实际匹配 `setup/setup/cloudbaserc.json`，**真实的密钥文件从来没被忽略**，
+  每次跑完都以未跟踪文件形式躺在 `git status` 里。已改为相对本目录的 `cloudbaserc.json`。
+- **修**：token 账本一直是 0。`recordTokens` 用 `doc().update()`，而该调用对不存在的文档
+  返回 `{updated:0}` 且**不创建**；`DAILY_LIMIT<=0`（默认）时 `hitBreaker` 直接返回、根本不建文档
+  —— 所以两条路叠起来账本永远打空，`/v1/debug` 于是报告「今天没用过」。
+  改为 update 未命中时 `set()` 补建。
+  （代码已改并测过量值语义；**端到端未验**：本次测试环境的数据库服务本身没开通，
+  `add` / `set` / `createCollection` 一律 `RESOURCE_NOT_FOUND`，所以这里只验到
+  「DB 不可用时不影响调用」——`/v1/debug` 如实带 `error` 字段。）
+- **修**：伪流式（SSE）丢了 `reasoning_content`。深度思考模型的可见内容为空时，
+  流式调用返回整段空 `content`，而非流式那条路是整条 `message` 透传、行为不一致。
+  现在 reasoning 单独拼一帧。
+- **新增**：`hy4-flash`。官方成长计划二期文本模型有六个，网关白名单和插件模型表都只有五个
+  —— 用户在控制台开了 hy4-flash 也选不到，选到也会被网关以「不在白名单」拒掉。
+- 修：`CLIENT` 里的版本号仍写 `0.1.0`（0.4.0 时漏改），出站 `x-client` 头现在报真实版本。
+- 测试 27 个用例 / 74 个断言，全部通过。
+
+### 不发 npm（有意）
+
+仓库不提供 `publish:npm` 脚本与 `release.yml`，脚手架检查器的三项 npm 红线因此保持红。
+这不是漏配：本包靠 `magpie plugin add github:ki11a-Conton/magpie-cloudbase` 直接装，
+上游不打算往 registry 发。
+
+### 已知边界（实测，不是推测）
+
+- 非小程序来源调用**不抵扣成长计划名额**。官方公告原文：「云函数与云托管**必须由小程序发起
+  调用**」，Web 页面、脚本、第三方系统、AI 工具一律改从套餐额度扣除；套餐不是资源点套餐时
+  调用直接失败。当前环境（体验版 `baas_trial`）表现出来的就是
+  `403 AI_MODEL_NOT_SUPPORTED / 模型未开启套餐抵扣`。本插件让 magpie 能用这把钥匙，
+  但用掉的不是那 10 亿 —— 这一点 README 里也写清了。
+
 ## 0.4.0 — 2026-12-01
 
 一键登录：浏览器授权后自动部署网关并取密钥，用户全程不碰密钥。

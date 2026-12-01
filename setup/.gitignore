@@ -1,4 +1,9 @@
 # Keep the generated deployment config out of git: it carries this machine's
 # gateway key in plain text.
-setup/cloudbaserc.json
-setup/cloudbaserc.json.*
+#
+# ⚠ These patterns are relative to THIS directory (setup/), so writing
+# `setup/cloudbaserc.json` here matched `setup/setup/cloudbaserc.json` and never
+# the real file — every run left a plaintext key sitting in `git status` as an
+# untracked file, one `git add -A` away from being published.
+cloudbaserc.json
+cloudbaserc.json.*

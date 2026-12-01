@@ -1,6 +1,6 @@
 {
   "name": "@ki11a-conton/opencode-cloudbase-auth",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "CloudBase gateway: an OpenAI-compatible endpoint you host yourself on WeChat CloudBase, with local prompt sanitizing",
   "type": "module",
   "main": "./index.mjs",
@@ -28,7 +28,9 @@
     "wechat-cloudbase",
     "openai-compatible",
     "hy4",
-    "hunyuan"
+    "hunyuan",
+    "magpie-plugin",
+    "provider"
   ],
   "license": "MIT",
   "repository": {
@@ -37,9 +39,10 @@
   },
   "magpie": {
     "maxConcurrency": 4,
-    "icon": "icon.svg",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IkNsb3VkQmFzZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImluayIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMwNzBEMTgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMTAxRjMzIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPCEtLSB1c2VyU3BhY2VPblVzZTogYSBzdHJhaWdodCB2ZXJ0aWNhbCBvciBob3Jpem9udGFsIHN0cm9rZSBoYXMgYQogICAgICAgICB6ZXJvLXdpZHRoIGJvdW5kaW5nIGJveCwgYW5kIG9iamVjdEJvdW5kaW5nQm94IGdyYWRpZW50cyB2YW5pc2ggb24gaXQuIC0tPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJmbG93IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgeDE9IjE0IiB5MT0iNTIiIHgyPSI1MCIgeTI9IjEyIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMkVEM0I3Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMC41IiBzdG9wLWNvbG9yPSIjM0U4RUY3Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzdCNjFGRiIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE1IiBmaWxsPSJ1cmwoI2luaykiLz4KICA8IS0tIOS4gOWciOaegea3oeeahOWGheaPj+i+ue+8jOiuqeWbvuagh+WcqOa1heiJsuiDjOaZr+S4iuS5n+aciei+ueeVjCAtLT4KICA8cmVjdCB4PSIwLjYiIHk9IjAuNiIgd2lkdGg9IjYyLjgiIGhlaWdodD0iNjIuOCIgcng9IjE0LjUiIGZpbGw9Im5vbmUiCiAgICAgICAgc3Ryb2tlPSIjN0I2MUZGIiBzdHJva2Utb3BhY2l0eT0iMC4xOCIgc3Ryb2tlLXdpZHRoPSIxLjIiLz4KCiAgPCEtLSDkupHvvJrkupHlvIDlj5HjgILmlbTkvZPlhoXmlLbvvIznlZnlh7rlronlhajovrnot50gLS0+CiAgPHBhdGggZD0iTTE5LjUgMjUuNWgyNmE2LjkgNi45IDAgMCAwIC42NS0xMy43NkExMC4yIDEwLjIgMCAwIDAgMjYuMyAxMy42IDYuMTUgNi4xNSAwIDAgMCAxOS41IDI1LjV6IgogICAgICAgIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNmbG93KSIgc3Ryb2tlLXdpZHRoPSIyLjkiIHN0cm9rZS1saW5lam9pbj0icm91bmQiCiAgICAgICAgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CgogIDwhLS0g5ZCR5LiL5pS256qE55qE5rWB77ya6K+35rGC56m/6L+H572R5YWz77yM5LiA5bGC5bGC6JC95Yiw5qih5Z6LIC0tPgogIDxwYXRoIGQ9Ik0zMiAzMC41djUuNSIgc3Ryb2tlPSJ1cmwoI2Zsb3cpIiBzdHJva2Utd2lkdGg9IjIuOSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHBhdGggZD0iTTIyIDQwaDIwIiBzdHJva2U9InVybCgjZmxvdykiIHN0cm9rZS13aWR0aD0iMi45IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNMjUuNSA0Ny41aDEzIiBzdHJva2U9InVybCgjZmxvdykiIHN0cm9rZS13aWR0aD0iMi45IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNMjkgNTVoNiIgc3Ryb2tlPSJ1cmwoI2Zsb3cpIiBzdHJva2Utd2lkdGg9IjIuOSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+Cjwvc3ZnPgo=",
     "providers": [
       "cloudbase"
-    ]
+    ],
+    "name": "微信云开发 CloudBase"
   }
 }
