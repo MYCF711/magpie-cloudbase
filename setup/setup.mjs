@@ -75,9 +75,11 @@ function resolveTcb() {
     const candidate = path.join(dir, bin)
     if (fs.existsSync(candidate)) return { cmd: candidate, pre: [], how: 'PATH' }
   }
+  // npx needs the package name: the package is @cloudbase/cli, the command it
+  // provides is `tcb`, and `npx @cloudbase/cli` alone fails to resolve one.
   return {
     cmd: process.platform === 'win32' ? 'npx.cmd' : 'npx',
-    pre: ['--yes', '@cloudbase/cli'],
+    pre: ['--yes', '--package', '@cloudbase/cli', 'tcb'],
     how: 'npx',
   }
 }
