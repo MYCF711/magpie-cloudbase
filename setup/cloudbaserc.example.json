@@ -1,0 +1,15 @@
+{
+  "version": "2.0",
+  "envId": "REPLACE_WITH_ENV_ID",
+  "functionRoot": "./cloudfunctions",
+  "functions": [
+    {
+      "name": "ai-gateway",
+      "timeout": 120,
+      "runtime": "Nodejs18.15",
+      "memorySize": 256,
+      "handler": "index.main",
+      "installDependency": true
+    }
+  ]
+}

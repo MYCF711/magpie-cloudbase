@@ -1,0 +1,4 @@
+# Keep the generated deployment config out of git: it carries this machine's
+# gateway key in plain text.
+setup/cloudbaserc.json
+setup/cloudbaserc.json.*

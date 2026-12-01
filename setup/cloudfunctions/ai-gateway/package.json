@@ -1,0 +1,14 @@
+{
+  "name": "ai-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CloudBase growth-plan quota -> OpenAI compatible gateway",
+  "main": "index.js",
+  "engines": {
+    "node": ">=16"
+  },
+  "dependencies": {
+    "@cloudbase/node-sdk": "3.18.7",
+    "@cloudbase/ai": "2.32.0"
+  }
+}

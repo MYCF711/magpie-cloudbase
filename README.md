@@ -22,13 +22,42 @@ this plugin.
 
 ## Install
 
+Two things are needed: **your own** CloudBase environment with the growth-plan
+quota, and magpie. The setup script does the rest.
+
 ```sh
-magpie plugin add github:ki11a-Conton/magpie-cloudbase
+git clone https://github.com/ki11a-Conton/magpie-cloudbase
+cd magpie-cloudbase
+magpie plugin add .
+node setup/setup.mjs
 ```
 
-Point it at your gateway, then sign in with the gateway key:
+It will:
+
+1. check the CloudBase CLI and that you are signed in (it tells you the login
+   command if not);
+2. let you pick the environment;
+3. mint a gateway key **for this machine** — it is never a shared key;
+4. deploy the `ai-gateway` cloud function with that key;
+5. create the `/ai` HTTP entry and work out its URL;
+6. write both into magpie's plugin options and sign in;
+7. send one real request to prove the chain works.
+
+Re-run it any time to rotate the key. `--dry-run` shows every step without
+touching anything; `--env <env-id>` skips the environment prompt.
+
+### Why a cloud function
+
+The growth-plan models answer `403 AI_CHANNEL_NOT_ALLOWED` to a bare HTTP call.
+Only a request signed from inside a cloud function is in the vendor's
+allowed-source list, which is what keeps the call on the free quota rather than
+your paid package. The cloud function is what makes that happen; the plugin just
+talks to it.
+
+### If you would rather do it by hand
 
 ```sh
+magpie plugin add github:ki11a-Conton/magpie-cloudbase
 magpie plugin options cloudbase '{"baseURL":"https://<env>-<n>.ap-shanghai.app.tcloudbase.com/ai/v1"}'
 magpie plugin login cloudbase
 ```
@@ -37,8 +66,6 @@ magpie plugin login cloudbase
 (`/chat/completions`) and never adds `/v1` itself; the gateway serves everything
 under `/ai/v1`, so a base without it answers 404. `…/ai` and `…/ai/v1` both work
 — the plugin inserts the missing segment — but `/ai/v1` is the documented form.
-
-If `baseURL` is not set, sign-in asks for it once.
 
 ## Models
 
@@ -93,10 +120,34 @@ carry an everyday meaning.
 Scrubbing changes the text, not the vendor's source or usage accounting. Follow
 the terms that apply to your own gateway and resource pack.
 
+## Repository layout
+
+```text
+magpie-cloudbase/
+├── index.mjs              # the plugin: config / auth / provider hooks
+├── sanitize.mjs           # what is scrubbed from outgoing bodies
+├── index.test.mjs         # 14 cases, no network
+├── setup/
+│   ├── setup.mjs          # one command: deploy the gateway, configure magpie
+│   ├── cloudbaserc.example.json
+│   └── cloudfunctions/ai-gateway/
+│       ├── index.js       # the gateway itself (OpenAI dialect over CloudBase AI)
+│       ├── package.json
+│       └── config.example.json
+├── icon.svg
+├── registry.json
+├── CHANGELOG.md
+├── LICENSE
+└── README.md
+```
+
+The gateway is bundled here only so `setup.mjs` can deploy it. The plugin itself
+never imports it.
+
 ## Development
 
 ```sh
-bun test                      # 12 assertions, no network
+bun test                      # 14 assertions, no network
 node <skill>/scripts/check-plugin.mjs . --load
 node <skill>/scripts/sandbox.mjs create dev
 node <skill>/scripts/sandbox.mjs install dev .
