@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+*.local.json
+secrets*.json
+plugins.json
+*.tgz
+*.zip
+*.tar.gz
+*.orig
+*.diag
+.DS_Store

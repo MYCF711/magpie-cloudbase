@@ -1,0 +1,19 @@
+{
+  "name": "@ki11a-conton/opencode-cloudbase-auth",
+  "version": "0.2.0",
+  "description": "CloudBase gateway: an OpenAI-compatible endpoint you host yourself on WeChat CloudBase, with local prompt sanitizing",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": ["index.mjs", "sanitize.mjs", "icon.svg", "README.md", "CHANGELOG.md", "LICENSE"],
+  "scripts": {
+    "test": "bun test"
+  },
+  "keywords": ["magpie", "opencode", "opencode-plugin", "cloudbase", "wechat-cloudbase", "openai-compatible", "hy4", "hunyuan"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/ki11a-Conton/magpie-cloudbase.git" },
+  "magpie": {
+    "maxConcurrency": 4,
+    "icon": "icon.svg",
+    "providers": ["cloudbase"]
+  }
+}
