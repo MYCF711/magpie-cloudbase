@@ -42,16 +42,22 @@ test('declares the provider without overwriting a configured one', async () => {
   expect(kept.provider[_internal.PROVIDER].name).toBe('Mine')
 })
 
-test('offers an API-key sign-in that asks for the gateway URL', () => {
+test('offers one-click browser sign-in and a manual fallback', () => {
   expect(hooks.auth.provider).toBe(_internal.PROVIDER)
-  const method = hooks.auth.methods.find((m) => m.type === 'api')
-  expect(method).toBeTruthy()
-  // Without options.baseURL the URL is asked once, at sign-in.
-  expect(method.prompts.map((p) => p.key)).toEqual(['baseURL'])
+  const types = hooks.auth.methods.map((m) => m.type)
+  // oauth carries the bootstrap (it can run work); api is the paste-a-key path.
+  expect(types).toContain('oauth')
+  expect(types).toContain('api')
+
+  const oneClick = hooks.auth.methods.find((m) => m.type === 'oauth')
+  expect(typeof oneClick.authorize).toBe('function')
+
+  const manual = hooks.auth.methods.find((m) => m.type === 'api')
   // No `authorize`: magpie stores {type:'api', key} itself. With an authorize
   // hook magpie passes only the prompt answers (verified: `{}`), never the key,
   // so validation has to happen in the loader.
-  expect(method.authorize).toBeUndefined()
+  expect(manual.authorize).toBeUndefined()
+  expect(manual.prompts.map((p) => p.key)).toEqual(['baseURL'])
   expect(typeof hooks.auth.loader).toBe('function')
 })
 

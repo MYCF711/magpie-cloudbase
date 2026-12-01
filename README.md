@@ -22,29 +22,52 @@ this plugin.
 
 ## Install
 
-Two things are needed: **your own** CloudBase environment with the growth-plan
-quota, and magpie. The setup script does the rest.
+**One click, from inside magpie.** The plugin logs you in, deploys the gateway
+to your own environment, and takes the key itself — you never copy a key by hand.
 
 ```sh
-git clone https://github.com/ki11a-Conton/magpie-cloudbase
-cd magpie-cloudbase
-magpie plugin add .
-node setup/setup.mjs
+magpie plugin add github:ki11a-Conton/magpie-cloudbase
+magpie plugin login cloudbase      # pick 「用 CloudBase 账号登录」
 ```
 
-It will:
+What happens on that sign-in:
 
-1. check the CloudBase CLI and that you are signed in (it tells you the login
-   command if not);
-2. let you pick the environment;
-3. mint a gateway key **for this machine** — it is never a shared key;
-4. deploy the `ai-gateway` cloud function with that key;
-5. create the `/ai` HTTP entry and work out its URL;
-6. write both into magpie's plugin options and sign in;
-7. send one real request to prove the chain works.
+1. if there is no CloudBase CLI, one is downloaded into magpie's config folder
+   (about 20 MB, once);
+2. a browser authorization page opens (device code — the link and code are also
+   printed, so a headless machine works);
+3. your environments are listed; the plugin looks for an existing `ai-gateway`
+   and reuses it if found;
+4. otherwise it deploys the bundled gateway with a **fresh key minted on this
+   machine** (first run takes 1–2 minutes);
+5. the gateway URL and key are stored in magpie and a request is sent to prove
+   the chain works.
 
-Re-run it any time to rotate the key. `--dry-run` shows every step without
-touching anything; `--env <env-id>` skips the environment prompt.
+Re-running is safe: an existing gateway is reused, and a deploy always carries
+every key already in the function — a deploy never revokes the others.
+
+> Keys are per machine and per environment. Nothing is shared between users,
+> nothing is committed, and the plugin prints only a fingerprint.
+
+### Manual sign-in
+
+If you already have a gateway and a key — your own, or one someone gave you —
+choose 「手动填密钥」 instead and paste both.
+
+```sh
+magpie plugin options cloudbase '{"baseURL":"https://<env>-<n>.ap-shanghai.app.tcloudbase.com/ai/v1"}'
+magpie plugin login cloudbase
+```
+
+**The URL must include `/v1`.** magpie appends only the API path
+(`/chat/completions`) and never adds `/v1` itself; the gateway serves everything
+under `/ai/v1`, so a base without it answers 404. `…/ai` and `…/ai/v1` both work
+— the plugin inserts the missing segment — but `/ai/v1` is the documented form.
+
+### Scripted setup (CI, or no magpie yet)
+
+`node setup/setup.mjs` does the same work from a terminal, with `--dry-run` to
+preview and `--env <id>` to skip the prompt.
 
 ### Why a cloud function
 

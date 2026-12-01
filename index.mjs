@@ -17,6 +17,17 @@
 // magpie calls every exported function as a plugin, so helpers live on
 // `_internal` and never at the top level.
 import { createSanitizer, scrubBody } from './sanitize.mjs'
+import {
+  ensureTcb,
+  isSignedIn,
+  startLogin,
+  listEnvironments,
+  findGateway,
+  deployGateway,
+  ensureService,
+  gatewayUrl,
+  mintKey,
+} from './bootstrap.mjs'
 
 const PROVIDER = 'cloudbase'
 const NPM = '@ai-sdk/openai-compatible'
@@ -154,29 +165,124 @@ export const CloudbaseAuthPlugin = async ({ client } = {}, options = {}) => {
       maxConcurrency: Number(options.maxConcurrency) > 0 ? Number(options.maxConcurrency) : 4,
 
       methods: [
+        // ---- one click: browser → deploy → key, all from here ----------------
+        //
+        // `type: 'oauth'` is the only shape that can run work and report
+        // progress, so the whole bootstrap lives in `authorize`. The browser
+        // step is the CLI's device flow; we stream its output to lift the URL
+        // out (it blocks until approved, so it cannot be run to completion).
+        {
+          type: 'oauth',
+          label: '用 CloudBase 账号登录（自动部署并取密钥）',
+          async authorize() {
+            // Progress goes to magpie's own log: a deploy takes a minute or two
+            // and the user needs to see that something is happening.
+            const note = (line) => log('info', line)
+
+            const tcb = ensureTcb(note)
+            if (tcb.ok === false) return { type: 'failed', error: tcb.error }
+
+            // Already signed in on this machine: skip the browser entirely.
+            let login
+            if (!isSignedIn(tcb)) {
+              note('正在打开 CloudBase 授权页面…')
+              login = startLogin(tcb)
+              const seen = await login.urlSeen
+              if (!seen.url) {
+                const r = await login.finished
+                if (!r.ok) return { type: 'failed', error: `登录未完成：${r.output.trim().slice(-200)}` }
+              } else {
+                // Hand the link to the user; the CLI waits for the approval.
+                const done = await login.finished
+                if (!done.ok) {
+                  return {
+                    type: 'failed',
+                    error: `授权未完成。若浏览器没自动打开，请访问 ${seen.url}${
+                      seen.userCode ? ` 并输入用户码 ${seen.userCode}` : ''
+                    }`,
+                  }
+                }
+              }
+            }
+
+            const envs = listEnvironments(tcb)
+            if (!envs.length) {
+              return { type: 'failed', error: '这个账号下没有云开发环境。请先在云开发控制台创建环境并领取成长计划额度。' }
+            }
+
+            // Prefer an environment that already runs the gateway; otherwise the
+            // first one. A growth-plan environment is the one the user wants,
+            // and it is usually the personal-plan one.
+            let picked
+            for (const env of envs) {
+              const found = findGateway(tcb, env.EnvId)
+              if (found) {
+                picked = { env, found, deployed: true }
+                break
+              }
+            }
+            if (!picked) {
+              const env = envs[0]
+              note(`在 ${env.EnvId} 部署网关（首次约需 1–2 分钟）…`)
+              const key = mintKey()
+              // Deploying replaces the whole GATEWAY_KEYS variable, so any key
+              // already in the function must be carried over or it is revoked.
+              // Re-read here rather than trusting the loop above: a transient
+              // failure there must not turn into a silent key wipe.
+              const existing = findGateway(tcb, env.EnvId)
+              const carried = existing?.keys ?? []
+              const deployed = deployGateway(tcb, env.EnvId, [...carried, key])
+              if (!deployed.ok) {
+                return {
+                  type: 'failed',
+                  error: `部署失败：${String(deployed.output).trim().split('\n').slice(-3).join(' ')}`,
+                }
+              }
+              ensureService(tcb, env.EnvId)
+              picked = { env, found: { keys: [key, ...carried] }, deployed: false }
+            }
+
+            const envId = picked.env.EnvId
+            const keys = picked.found.keys ?? []
+            if (!keys.length) {
+              return {
+                type: 'failed',
+                error: `${envId} 里的 ${'ai-gateway'} 没有 GATEWAY_KEYS。重新运行 setup 或删除该函数后重试。`,
+              }
+            }
+            const base = gatewayUrl(tcb, envId)
+            if (!base) return { type: 'failed', error: '无法推导网关地址，请检查 HTTP 访问服务是否存在 /ai。' }
+
+            note(`${picked.deployed ? '复用已部署的' : '已部署新的'}网关：${envId}`)
+            return {
+              type: 'success',
+              key: keys[0],
+              accountId: envId,
+              metadata: { baseURL: base, envId, deployed: !picked.deployed },
+            }
+          },
+        },
+
+        // ---- manual: paste a key someone gave you ---------------------------
         {
           type: 'api',
-          label: '网关密钥（网关的 GATEWAY_KEY）',
+          label: '手动填密钥（已有网关时）',
           placeholder: '粘贴网关密钥',
-          // The gateway URL is per user, so it is asked once, alongside the key.
-          //
           // A `type: 'api'` method without `authorize` is stored by magpie as
           // `{type:'api', key}` — which is exactly what the loader wants. Adding
           // `authorize` would NOT give it the key (magpie passes only the
           // `prompts` answers there, verified: `authorize({})` receives `{}`),
           // so validation is done in the loader instead, where the key is real.
-          prompts: options?.baseURL
-            ? []
-            : [
-                {
-                  type: 'text',
-                  key: 'baseURL',
-                  message: '网关地址（含 /ai/v1）',
-                  placeholder: PLACEHOLDER_BASE,
-                  validate: (v) =>
-                    /^https?:\/\/.+/.test(String(v ?? '').trim()) ? true : '需要一个 http(s) 地址',
-                },
-              ],
+          prompts: [
+            {
+              type: 'text',
+              key: 'baseURL',
+              message: '网关地址（含 /ai/v1）',
+              placeholder: PLACEHOLDER_BASE,
+              validate: (v) =>
+                /^https?:\/\/.+/.test(String(v ?? '').trim()) ? true : '需要一个 http(s) 地址',
+            },
+          ],
         },
       ],
 
